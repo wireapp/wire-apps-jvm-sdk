@@ -46,6 +46,7 @@ import com.wire.sdk.persistence.AppStorage
 import io.ktor.http.HttpStatusCode
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -500,6 +501,11 @@ class WireApplicationManagerTest {
 
             coVerify(exactly = 1) { cryptoClient.encryptMls(any(), any()) }
             coVerify(exactly = 1) { mlsApiClient.sendMessage(any()) }
+            // Pending proposals must be committed before sending an application message
+            coVerifyOrder {
+                cryptoClient.commitPendingProposals(mlsGroupId)
+                cryptoClient.encryptMls(mlsGroupId, any())
+            }
         }
 
     @Test

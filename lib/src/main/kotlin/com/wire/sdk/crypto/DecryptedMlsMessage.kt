@@ -23,5 +23,8 @@ internal data class DecryptedMlsMessage(
     // Commits and proposals have no application-message sender.
     val sender: CryptoClientId?,
     val isActive: Boolean = true,
-    val bufferedMessages: List<DecryptedMlsMessage> = emptyList()
+    val bufferedMessages: List<DecryptedMlsMessage> = emptyList(),
+    // Seconds to wait before committing pending proposals, set only for proposals.
+    // Null when there is nothing to commit or this client is being removed.
+    val commitDelaySeconds: Long? = null
 )

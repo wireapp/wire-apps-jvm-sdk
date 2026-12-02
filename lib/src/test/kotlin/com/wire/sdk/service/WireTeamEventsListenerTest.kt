@@ -38,6 +38,7 @@ import io.ktor.websocket.Frame
 import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -133,12 +134,14 @@ class WireTeamEventsListenerTest {
             coEvery { appStorage.getLastNotificationId() } returns lastNotificationId
             coEvery { appStorage.setLastNotificationId(any()) } returns Unit
 
+            val pendingProposalScheduler = mockk<PendingProposalScheduler>(relaxed = true)
             val listener =
                 WireTeamEventsListener(
                     backendClient,
                     notificationsApiClient,
                     eventsRouter,
-                    appStorage
+                    appStorage,
+                    pendingProposalScheduler
                 )
             listener.setBackendConnectionListener(mockConnectionListener)
 
@@ -157,6 +160,11 @@ class WireTeamEventsListenerTest {
             coVerify(exactly = 1) { eventsRouter.route(notificationEventResponse1) }
             coVerify(exactly = 1) { eventsRouter.route(notificationEventResponse2) }
             coVerify(exactly = 1) { eventsRouter.route(webSocketEventResponse) }
+            // Pending proposals are committed only once missed events are synced
+            coVerifyOrder {
+                eventsRouter.route(notificationEventResponse2)
+                pendingProposalScheduler.start()
+            }
 
             // Close channel & job
             incomingChannel.close()
@@ -183,7 +191,8 @@ class WireTeamEventsListenerTest {
                     backendClient,
                     notificationsApiClient,
                     eventsRouter,
-                    appStorage
+                    appStorage,
+                    mockk(relaxed = true)
                 )
 
             // Act & Assert
@@ -209,7 +218,8 @@ class WireTeamEventsListenerTest {
                     backendClient,
                     notificationsApiClient,
                     eventsRouter,
-                    appStorage
+                    appStorage,
+                    mockk(relaxed = true)
                 )
 
             // Act and Assert
@@ -251,7 +261,8 @@ class WireTeamEventsListenerTest {
                     backendClient,
                     notificationsApiClient,
                     eventsRouter,
-                    appStorage
+                    appStorage,
+                    mockk(relaxed = true)
                 )
             listener.setBackendConnectionListener(mockConnectionListener)
 
@@ -285,7 +296,8 @@ class WireTeamEventsListenerTest {
                     backendClient,
                     notificationsApiClient,
                     eventsRouter,
-                    appStorage
+                    appStorage,
+                    mockk(relaxed = true)
                 )
 
             // Act and Assert
@@ -316,7 +328,8 @@ class WireTeamEventsListenerTest {
                 backendClient,
                 notificationsApiClient,
                 eventsRouter,
-                appStorage
+                appStorage,
+                mockk(relaxed = true)
             )
             listener.setBackendConnectionListener(mockConnectionListener)
 
