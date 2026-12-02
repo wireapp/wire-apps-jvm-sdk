@@ -50,6 +50,7 @@ import com.wire.sdk.client.ConversationsApiClient
 import com.wire.sdk.client.MlsApiClient
 import com.wire.sdk.persistence.AppStorage
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -74,6 +75,7 @@ internal class EventsRouter internal constructor(
     private val cryptoClient: CryptoClient,
     private val mlsFallbackStrategy: MlsFallbackStrategy,
     private val subconversationService: SubconversationService,
+    private val pendingProposalScheduler: PendingProposalScheduler,
     dispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : AutoCloseable {
     private val logger = LoggerFactory.getLogger(this::class.java)
@@ -247,7 +249,10 @@ internal class EventsRouter internal constructor(
                     )
 
                     logger.debug("Decryption successful")
-                    message?.let { forwardDecryptedMessages(it, event) }
+                    message?.let {
+                        schedulePendingProposalsCommit(it, event)
+                        forwardDecryptedMessages(it, event)
+                    }
                 } catch (exception: MlsException) {
                     logger.warn("Message decryption failed, exception: ", exception)
                     mlsFallbackStrategy.verifyConversationOutOfSync(
@@ -473,6 +478,23 @@ internal class EventsRouter internal constructor(
         }
 
         forwardDecryptedMessages(result.message, event)
+    }
+
+    /**
+     * If the message (or any buffered message) is a proposal, schedule a commit of the pending
+     * proposals at the event time plus the delay given by CoreCrypto.
+     */
+    private fun schedulePendingProposalsCommit(
+        message: DecryptedMlsMessage,
+        event: EventContentDTO.Conversation.NewMLSMessageDTO
+    ) {
+        val commitDelaySeconds = (listOf(message) + message.bufferedMessages)
+            .mapNotNull { it.commitDelaySeconds }
+            .minOrNull() ?: return
+        pendingProposalScheduler.scheduleCommit(
+            conversationId = event.qualifiedConversation,
+            firingDate = event.time + commitDelaySeconds.seconds
+        )
     }
 
     /**

@@ -134,6 +134,29 @@ class MlsCryptoClientTest {
         }
 
     @Test
+    fun commitPendingProposalsIsNoOpWithoutPendingProposals() {
+        runBlocking {
+            val userId = UUID.randomUUID()
+            MlsCryptoClient.create(appId = userId, ciphersuiteCode = 1).use { cryptoClient ->
+                cryptoClient.initializeMlsClient(
+                    cryptoClientId = CryptoClientId(QualifiedId(userId, "wire.test"), "0001"),
+                    mlsTransport = testMlsTransport
+                )
+                val groupId = ConversationId(UUID.randomUUID().toString().toByteArray())
+                cryptoClient.createConversation(
+                    groupId,
+                    Base64.getDecoder().decode("3AEFMpXsnJ28RcyA7CIRuaDL7L0vGmKaGjD206SANZw=")
+                )
+                val epoch = cryptoClient.conversationEpoch(groupId)
+
+                cryptoClient.commitPendingProposals(groupId)
+
+                assertEquals(epoch, cryptoClient.conversationEpoch(groupId))
+            }
+        }
+    }
+
+    @Test
     fun whenCryptoStoragePasswordIsSet_thenClientWorks() {
         runBlocking {
             val userId = UUID.randomUUID()

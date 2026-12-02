@@ -41,7 +41,9 @@ import org.junit.jupiter.api.Test
 class CallingMessageSendingTest {
     private val id = QualifiedId(UUID.randomUUID(), "wire.test")
     private val group = ConversationId(byteArrayOf(1))
-    private val crypto = mockk<CryptoClient>()
+    private val crypto = mockk<CryptoClient> {
+        coEvery { commitPendingProposals(any()) } returns Unit
+    }
     private val api = mockk<MlsApiClient>()
     private val fallback = mockk<MlsFallbackStrategy>(relaxed = true)
     private val conversation = ConversationEntity(
@@ -98,6 +100,18 @@ class CallingMessageSendingTest {
             assertFailsWith<WireException.ClientError> {
                 manager.sendMessageSuspending(WireMessage.Calling.create(id, "{}"))
             }
+        }
+
+    @Test
+    fun `message is not sent when committing pending proposals fails`() =
+        runTest {
+            coEvery { crypto.commitPendingProposals(group) } throws
+                IllegalStateException("commit failed")
+            assertFailsWith<IllegalStateException> {
+                manager.sendMessageSuspending(WireMessage.Calling.create(id, "{}"))
+            }
+            coVerify(exactly = 0) { crypto.encryptMls(any(), any()) }
+            coVerify(exactly = 0) { api.sendMessage(any()) }
         }
 
     @Test

@@ -40,7 +40,8 @@ internal class WireTeamEventsListener internal constructor(
     private val backendClient: BackendClient,
     private val notificationsApiClient: NotificationsApiClient,
     private val eventsRouter: EventsRouter,
-    private val appStorage: AppStorage
+    private val appStorage: AppStorage,
+    private val pendingProposalScheduler: PendingProposalScheduler
 ) {
     private val logger = LoggerFactory.getLogger(this::class.java)
     private var backendConnectionListener: BackendConnectionListener? = null
@@ -67,6 +68,8 @@ internal class WireTeamEventsListener internal constructor(
                 logger.info("WebSocket connection established")
 
                 syncMissedNotifications()
+                // Commit pending proposals only once caught up, to commit on the latest epoch
+                pendingProposalScheduler.start()
 
                 session.incoming
                     .consumeAsFlow()

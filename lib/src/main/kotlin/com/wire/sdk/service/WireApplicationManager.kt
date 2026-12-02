@@ -194,6 +194,8 @@ class WireApplicationManager internal constructor(
         )
 
         conversation.mlsGroupId.let { mlsGroupId ->
+            // MLS requires committing pending proposals before sending an application message
+            cryptoClient.commitPendingProposals(mlsGroupId)
             val encryptedMessage = cryptoClient.encryptMls(
                 mlsGroupId = mlsGroupId,
                 message = ProtobufSerializer

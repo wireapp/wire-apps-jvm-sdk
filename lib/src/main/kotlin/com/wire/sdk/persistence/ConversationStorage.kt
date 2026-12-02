@@ -18,6 +18,7 @@ package com.wire.sdk.persistence
 import com.wire.sdk.model.ConversationEntity
 import com.wire.sdk.model.ConversationMember
 import com.wire.sdk.model.QualifiedId
+import kotlin.time.Instant
 
 @Suppress("TooManyFunctions")
 internal interface ConversationStorage {
@@ -69,4 +70,17 @@ internal interface ConversationStorage {
     )
 
     fun deleteAllMembersInConversation(conversationId: QualifiedId)
+
+    /**
+     * Store when pending MLS proposals of the conversation should be committed.
+     * If a timer is already set, the earliest one is kept.
+     */
+    fun setProposalTimer(
+        conversationId: QualifiedId,
+        firingDate: Instant
+    )
+
+    fun clearProposalTimer(conversationId: QualifiedId)
+
+    fun getProposalTimers(): Map<QualifiedId, Instant>
 }

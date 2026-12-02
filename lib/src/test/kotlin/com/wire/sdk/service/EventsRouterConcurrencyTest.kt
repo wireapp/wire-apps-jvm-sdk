@@ -51,6 +51,9 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import io.mockk.verify
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -214,6 +217,61 @@ class EventsRouterConcurrencyTest {
                 capturedUserId
             )
             assertEquals(TeamId(teamId), capturedTeamId)
+        }
+
+    @Test
+    fun `MLS proposal schedules a commit at event time plus the earliest commit delay`() =
+        runTest {
+            val conversationId = QualifiedId(UUID.randomUUID(), "wire.test")
+            val mlsGroupId = ConversationId(UUID.randomUUID().toString().toByteArray())
+            val eventTime = Instant.fromEpochSeconds(1_000)
+            val conversationService = mockk<ConversationService> {
+                coEvery { getConversationById(conversationId) } returns ConversationEntity(
+                    id = conversationId,
+                    name = null,
+                    teamId = null,
+                    mlsGroupId = mlsGroupId,
+                    type = ConversationEntity.Type.GROUP
+                )
+            }
+            val cryptoClient = mockk<CryptoClient> {
+                coEvery { decryptMls(mlsGroupId, any()) } returns DecryptedMlsMessage(
+                    message = null,
+                    sender = null,
+                    commitDelaySeconds = 60,
+                    bufferedMessages = listOf(
+                        DecryptedMlsMessage(null, null, commitDelaySeconds = 15)
+                    )
+                )
+            }
+            val scheduler = mockk<PendingProposalScheduler>(relaxed = true)
+            val eventsRouter = createEventsRouter(
+                conversationService = conversationService,
+                cryptoClient = cryptoClient,
+                pendingProposalScheduler = scheduler,
+                dispatcher = StandardTestDispatcher(testScheduler)
+            )
+
+            eventsRouter.route(
+                EventResponse(
+                    id = UUID.randomUUID().toString(),
+                    payload = listOf(
+                        EventContentDTO.Conversation.NewMLSMessageDTO(
+                            qualifiedConversation = conversationId,
+                            qualifiedFrom = QualifiedId(UUID.randomUUID(), "wire.test"),
+                            time = eventTime,
+                            data = "encrypted-proposal",
+                            subconversation = null
+                        )
+                    )
+                )
+            )
+            testScheduler.advanceUntilIdle()
+
+            verify(exactly = 1) {
+                scheduler.scheduleCommit(conversationId, eventTime + 15.seconds)
+            }
+            eventsRouter.close()
         }
 
     @Test
@@ -762,6 +820,7 @@ class EventsRouterConcurrencyTest {
         mlsApiClient: MlsApiClient = mockk(relaxed = true),
         cryptoClient: CryptoClient = mockk(relaxed = true),
         wireEventsHandler: WireEventsHandler = object : WireEventsHandlerSuspending() {},
+        pendingProposalScheduler: PendingProposalScheduler = mockk(relaxed = true),
         dispatcher: CoroutineDispatcher = Dispatchers.Default
     ): EventsRouter {
         val mlsFallbackStrategy = mockk<MlsFallbackStrategy>(relaxed = true)
@@ -776,6 +835,7 @@ class EventsRouterConcurrencyTest {
             cryptoClient = cryptoClient,
             mlsFallbackStrategy = mlsFallbackStrategy,
             subconversationService = mockk(relaxed = true),
+            pendingProposalScheduler = pendingProposalScheduler,
             dispatcher = dispatcher
         )
     }

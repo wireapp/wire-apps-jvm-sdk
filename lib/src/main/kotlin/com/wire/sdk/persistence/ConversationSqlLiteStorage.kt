@@ -28,6 +28,7 @@ import com.wire.sdk.model.TeamId
 import com.wire.sdk.model.http.conversation.ConversationRole
 import java.util.Base64
 import java.util.UUID
+import kotlin.time.Instant
 
 @Suppress("TooManyFunctions")
 internal class ConversationSqlLiteStorage(db: AppsSdkDatabase) : ConversationStorage {
@@ -138,6 +139,27 @@ internal class ConversationSqlLiteStorage(db: AppsSdkDatabase) : ConversationSto
             )
         }
     }
+
+    override fun setProposalTimer(
+        conversationId: QualifiedId,
+        firingDate: Instant
+    ) {
+        conversationQueries.setProposalTimer(
+            proposal_timer = firingDate.toEpochMilliseconds(),
+            id = conversationId.id.toString(),
+            domain = conversationId.domain
+        )
+    }
+
+    override fun clearProposalTimer(conversationId: QualifiedId) {
+        conversationQueries.clearProposalTimer(conversationId.id.toString(), conversationId.domain)
+    }
+
+    override fun getProposalTimers(): Map<QualifiedId, Instant> =
+        conversationQueries.selectWithProposalTimer().executeAsList().associate {
+            QualifiedId(UUID.fromString(it.id), it.domain) to
+                Instant.fromEpochMilliseconds(requireNotNull(it.proposal_timer))
+        }
 
     private fun conversationMapper(conv: Conversation) =
         ConversationEntity(

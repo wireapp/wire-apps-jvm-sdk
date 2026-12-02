@@ -51,6 +51,7 @@ import com.wire.sdk.persistence.TeamStorage
 import com.wire.sdk.service.EventsRouter
 import com.wire.sdk.service.KeyPackageReplenisher
 import com.wire.sdk.service.MlsFallbackStrategy
+import com.wire.sdk.service.PendingProposalScheduler
 import com.wire.sdk.service.UserService
 import com.wire.sdk.service.WireApplicationManager
 import com.wire.sdk.service.WireTeamEventsListener
@@ -114,7 +115,7 @@ val sdkModule =
         single { SubconversationService(get(), get(), get()) } onClose
             { it?.close() }
         single {
-            EventsRouter(get(), get(), get(), get(), get(), get(), get(), get(), get())
+            EventsRouter(get(), get(), get(), get(), get(), get(), get(), get(), get(), get())
         } onClose { it?.close() }
         single<AuthTokenManager> { AuthTokenManager(get()) }
         single<HttpClient> {
@@ -126,8 +127,9 @@ val sdkModule =
                 getOrInitCryptoClient(get(), get(), get(), get(), get(), get())
             }
         } onClose { it?.close() }
-        single { WireTeamEventsListener(get(), get(), get(), get()) }
+        single { WireTeamEventsListener(get(), get(), get(), get(), get()) }
         single { KeyPackageReplenisher(get(), get()) } onClose { it?.close() }
+        single { PendingProposalScheduler(get(), get()) } onClose { it?.close() }
 
         // Services
         single {
