@@ -116,12 +116,27 @@ internal class MlsCryptoClient private constructor(
                                 sender = null,
                                 isActive = buffered.isActive
                             )
-                            is BufferedDecryptedMessage.Proposal -> DecryptedMlsMessage(null, null)
+                            is BufferedDecryptedMessage.Proposal -> DecryptedMlsMessage(
+                                message = null,
+                                sender = null,
+                                commitDelaySeconds = buffered.delay?.toLong()
+                            )
                         }
                     }
                 )
-                is DecryptedMessage.Proposal -> DecryptedMlsMessage(null, null)
+                is DecryptedMessage.Proposal -> DecryptedMlsMessage(
+                    message = null,
+                    sender = null,
+                    commitDelaySeconds = dm.delay?.toLong()
+                )
             }
+        }
+    }
+
+    override suspend fun commitPendingProposals(mlsGroupId: ConversationId) {
+        // No-op when there are no pending proposals. The commit is sent through MlsTransport.
+        coreCryptoClient.transaction {
+            it.commitPendingProposals(mlsGroupId)
         }
     }
 

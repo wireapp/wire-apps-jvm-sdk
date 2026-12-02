@@ -159,6 +159,7 @@ class CallingEventsTest {
                         crypto,
                         mockk(),
                         service,
+                        mockk(relaxed = true),
                         dispatcher
                     ).use { router ->
                         router.route(EventResponse("event", listOf(event(null))))
@@ -192,6 +193,7 @@ class CallingEventsTest {
                 crypto,
                 mockk(),
                 service,
+                mockk(relaxed = true),
                 StandardTestDispatcher(testScheduler)
             ).use { router ->
                 router.route(EventResponse("event", listOf(event("conference"))))
@@ -233,6 +235,7 @@ class CallingEventsTest {
                 crypto,
                 mockk(),
                 service,
+                mockk(relaxed = true),
                 StandardTestDispatcher(testScheduler)
             ).use { router ->
                 router.route(EventResponse("event", listOf(event("conference"))))
@@ -417,6 +420,7 @@ class CallingEventsTest {
         mockk(),
         mockk(),
         service,
+        mockk(relaxed = true),
         dispatcher
     )
 
@@ -484,6 +488,7 @@ class CallingEventsTest {
                     crypto,
                     mockk(),
                     service,
+                    mockk(relaxed = true),
                     dispatcher
                 ).use { router ->
                     router.route(EventResponse("parent", listOf(parent)))

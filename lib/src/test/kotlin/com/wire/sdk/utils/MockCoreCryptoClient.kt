@@ -94,6 +94,10 @@ internal class MockCoreCryptoClient private constructor(
             sender = CryptoClientId(DEFAULT_SENDER, "1")
         )
 
+    override suspend fun commitPendingProposals(mlsGroupId: ConversationId) {
+        // Do nothing
+    }
+
     override suspend fun encryptMls(
         mlsGroupId: ConversationId,
         message: ByteArray

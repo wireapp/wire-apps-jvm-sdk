@@ -42,6 +42,11 @@ internal interface CryptoClient : AutoCloseable {
     ): DecryptedMlsMessage?
 
     /**
+     * Commit the pending proposals of an MLS group, if any, and send the commit to the backend.
+     */
+    suspend fun commitPendingProposals(mlsGroupId: ConversationId)
+
+    /**
      * Proteus Configuration
      */
     suspend fun initializeProteusClient()
