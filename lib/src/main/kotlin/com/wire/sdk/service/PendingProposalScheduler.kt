@@ -30,7 +30,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
@@ -40,11 +42,14 @@ import org.slf4j.LoggerFactory
  *
  * Every member of an MLS group may commit pending proposals. To avoid all of them committing at
  * once, CoreCrypto returns a per-client delay when decrypting a proposal. The commit is scheduled
- * at the event time plus that delay. Timers are persisted, so they survive restarts.
+ * at the event time plus that delay.
  *
  * Timers only run between [start] and [stop]. [start] is called once missed events are synced,
- * so commits are built on the latest epoch. It restores persisted timers, and timers whose time
- * has already passed fire immediately. While stopped, [scheduleCommit] only persists the timer.
+ * so commits are built on the latest epoch. While stopped, [scheduleCommit] only keeps the timer,
+ * and [start] launches it. Timers whose time has already passed fire immediately.
+ *
+ * Timers are kept in memory only. If the app stops before a timer fires, the proposals are
+ * committed before the next message is sent in the conversation, or by another member.
  */
 internal class PendingProposalScheduler(
     private val conversationStorage: ConversationStorage,
@@ -61,30 +66,34 @@ internal class PendingProposalScheduler(
     private var running = false
 
     private class Timer(val firingDate: Instant) {
-        lateinit var job: Job
+        // Null while the scheduler is stopped
+        var job: Job? = null
         var committing = false
     }
 
     @Synchronized
     fun start() {
         running = true
-        conversationStorage.getProposalTimers().forEach { (conversationId, firingDate) ->
-            if (timers[conversationId] == null) launchTimer(conversationId, firingDate)
+        timers.forEach { (conversationId, timer) ->
+            if (timer.job == null) launchTimer(conversationId, timer)
         }
     }
 
     /**
-     * Cancel timers that have not fired yet. A commit already in progress is completed.
+     * Cancel timers that have not fired yet, they are launched again on [start].
+     * A commit already in progress is completed.
      */
     @Synchronized
     fun stop() {
         running = false
-        timers.values.filterNot { it.committing }.forEach { it.job.cancel() }
-        timers.values.removeAll { !it.committing }
+        timers.values.filterNot { it.committing }.forEach {
+            it.job?.cancel()
+            it.job = null
+        }
     }
 
     /**
-     * Persist and schedule a commit of the pending proposals of the conversation.
+     * Schedule a commit of the pending proposals of the conversation.
      * If a commit is already scheduled for the conversation, the earliest one is kept.
      */
     @Synchronized
@@ -104,37 +113,46 @@ internal class PendingProposalScheduler(
             current != null && current.firingDate <= firingDate -> Unit
             else -> {
                 current?.job?.cancel()
-                timers.remove(conversationId)
-                conversationStorage.setProposalTimer(conversationId, firingDate)
-                if (running) launchTimer(conversationId, firingDate)
+                addTimer(conversationId, firingDate)
             }
         }
     }
 
-    private fun launchTimer(
+    private fun addTimer(
         conversationId: QualifiedId,
         firingDate: Instant
     ) {
         val timer = Timer(firingDate)
         timers[conversationId] = timer
+        if (running) launchTimer(conversationId, timer)
+    }
+
+    private fun launchTimer(
+        conversationId: QualifiedId,
+        timer: Timer
+    ) {
         timer.job = scope.launch {
-            delay(firingDate - clock.now())
-            if (markCommitting(conversationId, timer)) {
+            delay(timer.firingDate - clock.now())
+            if (markCommitting(conversationId, timer, currentCoroutineContext().job)) {
                 // Do not interrupt a commit, the backend may already have accepted it
                 withContext(NonCancellable) {
-                    val done = commitPendingProposals(conversationId)
-                    onCommitFinished(conversationId, timer, done)
+                    commitPendingProposals(conversationId)
+                    onCommitFinished(conversationId, timer)
                 }
             }
         }
     }
 
+    /**
+     * @return false if the timer was replaced or stopped while this job was waiting for the lock
+     */
     @Synchronized
     private fun markCommitting(
         conversationId: QualifiedId,
-        timer: Timer
+        timer: Timer,
+        job: Job
     ): Boolean {
-        if (timers[conversationId] !== timer) return false
+        if (timers[conversationId] !== timer || timer.job !== job) return false
         timer.committing = true
         return true
     }
@@ -142,41 +160,36 @@ internal class PendingProposalScheduler(
     @Synchronized
     private fun onCommitFinished(
         conversationId: QualifiedId,
-        timer: Timer,
-        done: Boolean
+        timer: Timer
     ) {
         if (timers[conversationId] === timer) timers.remove(conversationId)
-        val next = rescheduled.remove(conversationId)
-        if (done) conversationStorage.clearProposalTimer(conversationId)
-        if (next != null) {
-            conversationStorage.setProposalTimer(conversationId, next)
-            if (running) launchTimer(conversationId, next)
-        }
+        rescheduled.remove(conversationId)?.let { addTimer(conversationId, it) }
     }
 
     /**
-     * @return true if the timer is no longer needed, false if the commit should be retried later
+     * Failures are not retried, the proposals are committed before the next message is sent
+     * in the conversation, by the next scheduled commit, or by another member.
      */
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun commitPendingProposals(conversationId: QualifiedId): Boolean =
+    private suspend fun commitPendingProposals(conversationId: QualifiedId) {
         try {
             conversationStorage.getById(conversationId)?.let { conversation ->
                 if (cryptoClient.conversationExists(conversation.mlsGroupId)) {
                     cryptoClient.commitPendingProposals(conversation.mlsGroupId)
                 }
             }
-            true
         } catch (exception: CoreCryptoException.Mls) {
             // CoreCrypto transactions rethrow the original error, it is not wrapped.
-            // A stale proposal was already committed by someone else, nothing to retry.
-            val isStale = exception.mlsError is MlsException.StaleProposal
-            if (!isStale) logger.error("Failed to commit pending proposals", exception)
-            isStale
+            // A stale proposal was already committed by someone else.
+            if (exception.mlsError is MlsException.StaleProposal) {
+                logger.debug("Pending proposals already committed in {}", conversationId)
+            } else {
+                logger.error("Failed to commit pending proposals", exception)
+            }
         } catch (exception: Exception) {
-            // Keep the persisted timer, so the commit is retried on the next start
             logger.error("Failed to commit pending proposals", exception)
-            false
         }
+    }
 
     override fun close() {
         stop()

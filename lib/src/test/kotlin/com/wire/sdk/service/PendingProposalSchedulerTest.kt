@@ -27,8 +27,6 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
-import io.mockk.verifyOrder
 import java.util.UUID
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -38,6 +36,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -45,7 +44,6 @@ class PendingProposalSchedulerTest {
     private val conversationId = QualifiedId(UUID.randomUUID(), "wire.test")
     private val mlsGroupId = ConversationId(UUID.randomUUID().toString().toByteArray())
     private val conversationStorage = mockk<ConversationStorage>(relaxed = true) {
-        every { getProposalTimers() } returns emptyMap()
         every { getById(conversationId) } returns ConversationEntity(
             id = conversationId,
             name = null,
@@ -59,13 +57,12 @@ class PendingProposalSchedulerTest {
     }
 
     @Test
-    fun `commit is sent when the timer fires and the timer is cleared`() =
+    fun `commit is sent when the timer fires`() =
         runTest {
             val scheduler = createStartedScheduler()
 
             scheduler.scheduleCommit(conversationId, seconds(FIRING))
 
-            verify { conversationStorage.setProposalTimer(conversationId, seconds(FIRING)) }
             testScheduler.advanceTimeBy(FIRING * MILLIS - 1)
             runCurrent()
             coVerify(exactly = 0) { cryptoClient.commitPendingProposals(any()) }
@@ -73,7 +70,8 @@ class PendingProposalSchedulerTest {
             testScheduler.advanceTimeBy(1)
             runCurrent()
             coVerify(exactly = 1) { cryptoClient.commitPendingProposals(mlsGroupId) }
-            verify { conversationStorage.clearProposalTimer(conversationId) }
+            testScheduler.advanceUntilIdle()
+            coVerify(exactly = 1) { cryptoClient.commitPendingProposals(mlsGroupId) }
             scheduler.close()
         }
 
@@ -85,10 +83,12 @@ class PendingProposalSchedulerTest {
             scheduler.scheduleCommit(conversationId, seconds(FIRING))
             scheduler.scheduleCommit(conversationId, seconds(FIRING))
             scheduler.scheduleCommit(conversationId, seconds(LATER))
-            testScheduler.advanceUntilIdle()
+            testScheduler.advanceTimeBy(FIRING * MILLIS)
+            runCurrent()
 
             coVerify(exactly = 1) { cryptoClient.commitPendingProposals(mlsGroupId) }
-            verify(exactly = 1) { conversationStorage.setProposalTimer(any(), any()) }
+            testScheduler.advanceUntilIdle()
+            coVerify(exactly = 1) { cryptoClient.commitPendingProposals(mlsGroupId) }
             scheduler.close()
         }
 
@@ -141,11 +141,8 @@ class PendingProposalSchedulerTest {
             scheduler.scheduleCommit(conversationId, seconds(FIRING))
             finishCommit.complete(Unit)
             runCurrent()
+            coVerify(exactly = 1) { cryptoClient.commitPendingProposals(mlsGroupId) }
 
-            verifyOrder {
-                conversationStorage.clearProposalTimer(conversationId)
-                conversationStorage.setProposalTimer(conversationId, seconds(FIRING))
-            }
             testScheduler.advanceUntilIdle()
             coVerify(exactly = 2) { cryptoClient.commitPendingProposals(mlsGroupId) }
             scheduler.close()
@@ -155,8 +152,10 @@ class PendingProposalSchedulerTest {
     fun `stop does not interrupt a commit in progress`() =
         runTest {
             val finishCommit = CompletableDeferred<Unit>()
+            var commitCompleted = false
             coEvery { cryptoClient.commitPendingProposals(mlsGroupId) } coAnswers {
                 finishCommit.await()
+                commitCompleted = true
             }
             val scheduler = createStartedScheduler()
 
@@ -166,75 +165,63 @@ class PendingProposalSchedulerTest {
             finishCommit.complete(Unit)
             runCurrent()
 
-            verify { conversationStorage.clearProposalTimer(conversationId) }
-            scheduler.close()
-        }
-
-    @Test
-    fun `persisted timers are restored on start and past timers fire immediately`() =
-        runTest {
-            every { conversationStorage.getProposalTimers() } returns
-                mapOf(conversationId to seconds(0))
-            val scheduler = createScheduler()
-
-            testScheduler.advanceTimeBy(FIRING * MILLIS)
+            assertTrue(commitCompleted)
             scheduler.start()
-            runCurrent()
-
+            testScheduler.advanceUntilIdle()
             coVerify(exactly = 1) { cryptoClient.commitPendingProposals(mlsGroupId) }
             scheduler.close()
         }
 
     @Test
-    fun `timers are only persisted while stopped and started on start`() =
+    fun `timers scheduled while stopped are launched on start and past ones fire immediately`() =
         runTest {
             val scheduler = createScheduler()
 
             scheduler.scheduleCommit(conversationId, seconds(0))
-            testScheduler.advanceUntilIdle()
-
-            verify { conversationStorage.setProposalTimer(conversationId, seconds(0)) }
+            testScheduler.advanceTimeBy(FIRING * MILLIS)
+            runCurrent()
             coVerify(exactly = 0) { cryptoClient.commitPendingProposals(any()) }
 
-            every { conversationStorage.getProposalTimers() } returns
-                mapOf(conversationId to seconds(0))
             scheduler.start()
-            testScheduler.advanceUntilIdle()
+            runCurrent()
             coVerify(exactly = 1) { cryptoClient.commitPendingProposals(mlsGroupId) }
             scheduler.close()
         }
 
     @Test
-    fun `stop cancels pending timers and new ones are not started`() =
+    fun `stop pauses pending timers until the next start`() =
         runTest {
             val scheduler = createStartedScheduler()
 
             scheduler.scheduleCommit(conversationId, seconds(FIRING))
             scheduler.stop()
-            scheduler.scheduleCommit(conversationId, seconds(0))
             testScheduler.advanceUntilIdle()
-
             coVerify(exactly = 0) { cryptoClient.commitPendingProposals(any()) }
-            verify(exactly = 0) { conversationStorage.clearProposalTimer(any()) }
+
+            scheduler.start()
+            testScheduler.advanceUntilIdle()
+            coVerify(exactly = 1) { cryptoClient.commitPendingProposals(mlsGroupId) }
             scheduler.close()
         }
 
     @Test
-    fun `stale proposal error clears the timer`() =
+    fun `calling start again does not commit twice`() =
         runTest {
-            coEvery { cryptoClient.commitPendingProposals(mlsGroupId) } throws
-                CoreCryptoException.Mls(MlsException.StaleProposal())
             val scheduler = createStartedScheduler()
 
-            scheduler.scheduleCommit(conversationId, seconds(0))
+            scheduler.scheduleCommit(conversationId, seconds(FIRING))
+            scheduler.start()
+            scheduler.stop()
+            scheduler.start()
+            scheduler.start()
             testScheduler.advanceUntilIdle()
 
-            verify { conversationStorage.clearProposalTimer(conversationId) }
+            coVerify(exactly = 1) { cryptoClient.commitPendingProposals(mlsGroupId) }
             scheduler.close()
         }
 
     @Test
-    fun `other errors keep the timer for a later retry`() =
+    fun `failed commit is not retried`() =
         runTest {
             coEvery { cryptoClient.commitPendingProposals(mlsGroupId) } throws
                 IllegalStateException("network down")
@@ -242,13 +229,32 @@ class PendingProposalSchedulerTest {
 
             scheduler.scheduleCommit(conversationId, seconds(0))
             testScheduler.advanceUntilIdle()
+            scheduler.stop()
+            scheduler.start()
+            testScheduler.advanceUntilIdle()
 
-            verify(exactly = 0) { conversationStorage.clearProposalTimer(any()) }
+            coVerify(exactly = 1) { cryptoClient.commitPendingProposals(mlsGroupId) }
             scheduler.close()
         }
 
     @Test
-    fun `timer is cleared without committing when the MLS group no longer exists`() =
+    fun `stale proposal error is handled and a later proposal is committed`() =
+        runTest {
+            coEvery { cryptoClient.commitPendingProposals(mlsGroupId) } throws
+                CoreCryptoException.Mls(MlsException.StaleProposal())
+            val scheduler = createStartedScheduler()
+
+            scheduler.scheduleCommit(conversationId, seconds(0))
+            testScheduler.advanceUntilIdle()
+            scheduler.scheduleCommit(conversationId, seconds(FIRING))
+            testScheduler.advanceUntilIdle()
+
+            coVerify(exactly = 2) { cryptoClient.commitPendingProposals(mlsGroupId) }
+            scheduler.close()
+        }
+
+    @Test
+    fun `nothing is committed when the MLS group no longer exists`() =
         runTest {
             coEvery { cryptoClient.conversationExists(mlsGroupId) } returns false
             val scheduler = createStartedScheduler()
@@ -257,8 +263,21 @@ class PendingProposalSchedulerTest {
             testScheduler.advanceUntilIdle()
 
             coVerify(exactly = 0) { cryptoClient.commitPendingProposals(any()) }
-            verify { conversationStorage.clearProposalTimer(conversationId) }
             scheduler.close()
+        }
+
+    @Test
+    fun `scheduling after stop and close does not throw or commit`() =
+        runTest {
+            val scheduler = createStartedScheduler()
+
+            scheduler.stop()
+            scheduler.close()
+            scheduler.scheduleCommit(conversationId, seconds(0))
+            scheduler.start()
+            testScheduler.advanceUntilIdle()
+
+            coVerify(exactly = 0) { cryptoClient.commitPendingProposals(any()) }
         }
 
     private fun TestScope.createStartedScheduler() = createScheduler().also { it.start() }

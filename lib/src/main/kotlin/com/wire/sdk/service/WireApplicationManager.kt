@@ -15,6 +15,7 @@
 
 package com.wire.sdk.service
 
+import com.wire.crypto.ConversationId
 import com.wire.sdk.client.AssetsApiClient
 import com.wire.sdk.client.BackendClient
 import com.wire.sdk.client.MlsApiClient
@@ -42,6 +43,7 @@ import com.wire.sdk.service.conversation.ConversationService
 import com.wire.sdk.utils.AESDecrypt
 import com.wire.sdk.utils.AESEncrypt
 import com.wire.sdk.utils.MAX_DATA_SIZE
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -193,9 +195,10 @@ class WireApplicationManager internal constructor(
             originalMessage = message
         )
 
-        conversation.mlsGroupId.let { mlsGroupId ->
-            // MLS requires committing pending proposals before sending an application message
-            cryptoClient.commitPendingProposals(mlsGroupId)
+        commitPendingProposalsOrRecover(
+            mlsGroupId = conversation.mlsGroupId,
+            conversationId = preparedMessage.conversationId
+        ).let { mlsGroupId ->
             val encryptedMessage = cryptoClient.encryptMls(
                 mlsGroupId = mlsGroupId,
                 message = ProtobufSerializer
@@ -212,9 +215,12 @@ class WireApplicationManager internal constructor(
                         mlsGroupId = mlsGroupId,
                         conversationId = preparedMessage.conversationId
                     )
-                    val currentGroupId = conversationService.getConversationById(
-                        preparedMessage.conversationId
-                    ).mlsGroupId
+                    val currentGroupId = commitPendingProposalsOrRecover(
+                        mlsGroupId = conversationService.getConversationById(
+                            preparedMessage.conversationId
+                        ).mlsGroupId,
+                        conversationId = preparedMessage.conversationId
+                    )
                     val retriedMessage = cryptoClient.encryptMls(
                         mlsGroupId = currentGroupId,
                         message = ProtobufSerializer.toGenericMessageByteArray(preparedMessage)
@@ -226,6 +232,37 @@ class WireApplicationManager internal constructor(
             }
         }
         return preparedMessage.id
+    }
+
+    /**
+     * MLS requires committing pending proposals before sending an application message.
+     *
+     * The commit can fail when another member committed the same proposals first (the backend
+     * rejects ours as stale). In that case the conversation is re-synced and the commit is tried
+     * once more. A second failure is thrown to the caller.
+     *
+     * @return the MLS group ID to encrypt with, which may change if the group was rejoined
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun commitPendingProposalsOrRecover(
+        mlsGroupId: ConversationId,
+        conversationId: QualifiedId
+    ): ConversationId {
+        try {
+            cryptoClient.commitPendingProposals(mlsGroupId)
+            return mlsGroupId
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            logger.warn("Failed to commit pending proposals, re-syncing conversation", exception)
+        }
+        mlsFallbackStrategy.verifyConversationOutOfSync(
+            mlsGroupId = mlsGroupId,
+            conversationId = conversationId
+        )
+        val currentGroupId = conversationService.getConversationById(conversationId).mlsGroupId
+        cryptoClient.commitPendingProposals(currentGroupId)
+        return currentGroupId
     }
 
     /**

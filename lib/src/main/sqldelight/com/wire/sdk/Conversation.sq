@@ -7,8 +7,6 @@ CREATE TABLE IF NOT EXISTS conversation (
   creation_date TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   type TEXT NOT NULL,
   message_timer INTEGER,
-  -- Epoch millis at which pending MLS proposals should be committed
-  proposal_timer INTEGER,
   PRIMARY KEY (id, domain)
 );
 
@@ -38,20 +36,4 @@ WHERE id = ? AND domain = ?;
 
 delete:
 DELETE FROM conversation
-WHERE id = ? AND domain = ?;
-
-selectWithProposalTimer:
-SELECT id, domain, proposal_timer
-FROM conversation
-WHERE proposal_timer IS NOT NULL;
-
--- Keeps the earliest timer when one is already set
-setProposalTimer:
-UPDATE conversation
-SET proposal_timer = min(coalesce(proposal_timer, :proposal_timer), :proposal_timer)
-WHERE id = :id AND domain = :domain;
-
-clearProposalTimer:
-UPDATE conversation
-SET proposal_timer = NULL
 WHERE id = ? AND domain = ?;
