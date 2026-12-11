@@ -20,6 +20,7 @@ import com.wire.sdk.config.IsolatedKoinContext
 import com.wire.sdk.exception.WireException
 import com.wire.sdk.persistence.AppStorage
 import com.wire.sdk.service.KeyPackageReplenisher
+import com.wire.sdk.service.PendingProposalScheduler
 import com.wire.sdk.service.WireApplicationManager
 import com.wire.sdk.service.WireTeamEventsListener
 import com.wire.sdk.service.conversation.ConversationService
@@ -128,6 +129,9 @@ class WireAppSdk(
 
         val keyPackageReplenisher = IsolatedKoinContext.koinApp.koin.get<KeyPackageReplenisher>()
         keyPackageReplenisher.start()
+        // Started by the events listener once missed events are synced
+        val pendingProposalScheduler =
+            IsolatedKoinContext.koinApp.koin.get<PendingProposalScheduler>()
         running.set(true)
 
         try {
@@ -145,12 +149,14 @@ class WireAppSdk(
                     }
                 } finally {
                     keyPackageReplenisher.stop()
+                    pendingProposalScheduler.stop()
                     running.set(false)
                     logger.info("WebSocket listener stopped")
                 }
             }
         } catch (exception: RejectedExecutionException) {
             keyPackageReplenisher.stop()
+            pendingProposalScheduler.stop()
             running.set(false)
             throw exception
         }
@@ -190,6 +196,7 @@ class WireAppSdk(
         }
         logger.info("Wire Apps SDK initiating graceful shutdown")
         IsolatedKoinContext.koinApp.koin.get<KeyPackageReplenisher>().stop()
+        IsolatedKoinContext.koinApp.koin.get<PendingProposalScheduler>().stop()
 
         // Close WebSocket gracefully to stop receiving new events
         runBlocking {
